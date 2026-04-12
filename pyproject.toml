@@ -1,0 +1,16 @@
+[project]
+name = "voice-transcription"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.11"
+dependencies = [
+    "faster-whisper>=1.2.1",
+    "pydantic>=2.12.5",
+    "structlog>=25.5.0",
+    "tqdm>=4.67.3",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.15.10",
+]

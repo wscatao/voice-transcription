@@ -1,0 +1,8 @@
+aws_region            = "us-east-1"
+bucket_name           = "voice-transcription-seunome-2024"
+input_s3_key          = "input/audio.mp3"
+language              = "pt"
+model                 = "large-v3"
+instance_type         = "g4dn.xlarge"
+instance_profile_name = "voice-transcription-instance-profile"
+use_spot              = true

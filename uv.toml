@@ -1,0 +1,3 @@
+# uv.toml — project-level uv configuration
+# WSL workaround: venv is kept on the Linux filesystem to avoid symlink issues
+# on Windows-mounted drives. Set UV_PROJECT_ENVIRONMENT when running uv commands.
