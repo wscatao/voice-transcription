@@ -54,19 +54,18 @@ echo "════════════════════════�
 # Passo 1: Upload do código para o S3
 # ─────────────────────────────────────────────
 echo ""
-echo "▶ [1/4] Enviando código para o S3..."
-aws s3 cp transcribe.py   "s3://$BUCKET_NAME/code/transcribe.py"
-aws s3 cp pyproject.toml  "s3://$BUCKET_NAME/code/pyproject.toml"
-[[ -f uv.lock ]] && aws s3 cp uv.lock "s3://$BUCKET_NAME/code/uv.lock"
-echo "  ✓ Código enviado"
+echo "▶ [1/4] Enviando código para o S3 (apenas modificados)..."
+aws s3 sync . "s3://$BUCKET_NAME/code/" --exclude "*" --include "transcribe.py" --include "pyproject.toml" --include "uv.lock"
+echo "  ✓ Código sincronizado"
 
 # ─────────────────────────────────────────────
 # Passo 2: Upload do áudio para o S3
 # ─────────────────────────────────────────────
 echo ""
-echo "▶ [2/4] Enviando áudio para o S3..."
-aws s3 cp "$AUDIO_FILE" "s3://$BUCKET_NAME/$S3_INPUT_KEY"
-echo "  ✓ Áudio enviado: s3://$BUCKET_NAME/$S3_INPUT_KEY"
+echo "▶ [2/4] Enviando áudio para o S3 (se necessário)..."
+AUDIO_DIR=$(dirname "$AUDIO_FILE")
+aws s3 sync "$AUDIO_DIR" "s3://$BUCKET_NAME/input/" --exclude "*" --include "$AUDIO_FILENAME"
+echo "  ✓ Áudio sincronizado: s3://$BUCKET_NAME/$S3_INPUT_KEY"
 
 # ─────────────────────────────────────────────
 # Passo 3: Terraform apply (sobe a EC2)
@@ -124,8 +123,7 @@ done
 echo ""
 echo "  Baixando transcrição..."
 mkdir -p output
-TRANSCRIPT_KEY=$(aws s3 ls "s3://$BUCKET_NAME/output/" \
-  --recursive \
+TRANSCRIPT_KEY=$(aws s3api list-objects-v2 --bucket "$BUCKET_NAME" --prefix "output/" \
   --query "sort_by(Contents, &LastModified)[-1].Key" \
   --output text 2>/dev/null || echo "")
 

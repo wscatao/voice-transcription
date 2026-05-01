@@ -117,7 +117,7 @@ resource "aws_instance" "transcription" {
   user_data_replace_on_change = true
 
   # Termina a instância quando desligada (shutdown -h now → terminate)
-  instance_initiated_shutdown_behavior = "terminate"
+  instance_initiated_shutdown_behavior = var.use_spot ? null : "terminate"
 
   tags = {
     Project     = "voice-transcription"
