@@ -13,8 +13,10 @@ import time
 from datetime import date
 from pathlib import Path
 
+import boto3
 import httpx
 import structlog
+from botocore.exceptions import ClientError, NoCredentialsError
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -33,6 +35,58 @@ MODEL = "anthropic/claude-sonnet-4-6"
 
 # Width of letterhead image inside the Word header (same as original template)
 LETTERHEAD_WIDTH_CM = 6.24
+
+# S3 templates — canonical local paths and their S3 keys
+S3_BUCKET = "voice-transcription-adcond-2026"
+TEMPLATE_FILES: list[tuple[Path, str]] = [
+    (Path("input/ata_reuniao.docx"),    "templates/ata_reuniao.docx"),
+    (Path("input/resumo_reuniao.docx"), "templates/resumo_reuniao.docx"),
+    (Path("input/timbre.png"),          "templates/timbre.png"),
+]
+
+
+# ─────────────────────────────────────────────
+# Templates S3 sync
+# ─────────────────────────────────────────────
+
+def ensure_templates() -> None:
+    """Download any missing template files from S3 before processing begins.
+
+    Checks only the canonical paths (input/*.docx, input/timbre.png).
+    No-op if all files are already present locally.
+    """
+    missing = [(local, key) for local, key in TEMPLATE_FILES if not local.exists()]
+    if not missing:
+        return
+
+    print("▶ Templates ausentes — baixando do S3...")
+    try:
+        s3 = boto3.client("s3")
+        for local_path, s3_key in missing:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            log.info("baixando template do S3", key=s3_key, dest=str(local_path))
+            print(f"  Baixando s3://{S3_BUCKET}/{s3_key} → {local_path}...")
+            try:
+                s3.download_file(S3_BUCKET, s3_key, str(local_path))
+                size_kb = local_path.stat().st_size / 1024
+                print(f"  ✓ {local_path.name} ({size_kb:.0f} KB)")
+            except ClientError as e:
+                code = e.response["Error"]["Code"]
+                if code in ("404", "NoSuchKey"):
+                    print(
+                        f"Erro: template não encontrado no S3: s3://{S3_BUCKET}/{s3_key}\n"
+                        "Execute 'uv run manage-templates.py upload' para publicar os templates.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(f"Erro S3 ao baixar {s3_key}: {e}", file=sys.stderr)
+                sys.exit(1)
+    except NoCredentialsError:
+        print(
+            "Erro: credenciais AWS não encontradas. Configure com: aws configure",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 # ─────────────────────────────────────────────
@@ -420,6 +474,9 @@ def _with_spinner(label: str, fn):
 
 def main() -> None:
     args = _parse_args()
+
+    # Ensure canonical templates are present locally (downloads from S3 if missing)
+    ensure_templates()
 
     for path, label in [
         (args.transcript, "transcrição"),
