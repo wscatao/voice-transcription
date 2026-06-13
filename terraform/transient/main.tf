@@ -82,6 +82,7 @@ locals {
     input_s3_key = var.input_s3_key
     language     = var.language
     model        = var.model
+    file_prefix  = var.file_prefix
   })
 }
 
@@ -124,5 +125,6 @@ resource "aws_instance" "transcription" {
     Environment = "transient"
     ManagedBy   = "terraform"
     AudioFile   = var.input_s3_key
+    FilePrefix  = var.file_prefix
   }
 }

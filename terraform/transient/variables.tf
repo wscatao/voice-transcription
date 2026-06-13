@@ -39,7 +39,12 @@ variable "instance_profile_name" {
 }
 
 variable "use_spot" {
-  description = "Use spot instance for ~70% cost reduction"
+  description = "Use spot instance for ~70% cost reduction (not recommended — spot doesn't support instanceInitiatedShutdownBehavior)"
   type        = bool
-  default     = true
+  default     = false
+}
+
+variable "file_prefix" {
+  description = "Standardized file prefix: YYYYMMDD-<description> (e.g. 20260514-assembleia-alexandria)"
+  type        = string
 }
