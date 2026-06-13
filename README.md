@@ -15,7 +15,7 @@ CLI de transcrição de áudio usando [`faster-whisper`](https://github.com/SYST
 - Visibilidade do progresso da EC2 em tempo real (sem SSM)
 - Nomenclatura padronizada `YYYYMMDD-<descrição>` em todos os arquivos
 - Geração de ata e resumo `.docx` via IA (OpenRouter)
-- Uso de spot instances para economia de até 70%
+- Instâncias on-demand dedicadas (spot não suportado com auto-shutdown)
 - Sem SSH — acesso via AWS SSM Session Manager
 
 ---
@@ -104,7 +104,7 @@ Para áudios longos, use a infraestrutura AWS com GPU NVIDIA para transcrever at
 - [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.5
 - [AWS CLI](https://aws.amazon.com/cli/) configurado
 - [SSM Plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) instalado
-- Cota EC2 para instâncias G aprovada (on-demand e/ou spot)
+- Cota EC2 on-demand para instâncias G aprovada (`Running On-Demand G instances`)
 
 ### Setup inicial (uma vez)
 
@@ -134,8 +134,7 @@ BUCKET_NAME="voice-transcription-seunome-2026"
 ./transcribe-aws.sh input/audio.mp4 \
   --description "reuniao-produto-sprint-42" \
   --language pt \
-  --model large-v3 \
-  --no-spot
+  --model large-v3
 ```
 
 O argumento `--description` é obrigatório. Ele define o prefixo de todos os arquivos gerados.
@@ -226,12 +225,14 @@ UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
 
 ## Custos AWS Estimados
 
-| Instância | GPU | VRAM | On-demand | Spot (~70% off) |
-|-----------|-----|------|-----------|-----------------|
-| `g4dn.xlarge` | NVIDIA T4 | 16 GB | ~$0.53/h | ~$0.16/h |
-| `g5.xlarge` | NVIDIA A10G | 24 GB | ~$1.01/h | ~$0.30/h |
+| Instância | GPU | VRAM | On-demand |
+|-----------|-----|------|-----------|
+| `g4dn.xlarge` | NVIDIA T4 | 16 GB | ~$0.53/h |
+| `g5.xlarge` | NVIDIA A10G | 24 GB | ~$1.01/h |
 
-**Exemplo real:** áudio de 2h com `large-v3` em `g4dn.xlarge` spot → ~5 minutos → **~$0.01**
+> Spot instances não são suportadas: o `shutdown -h now` dentro do `user_data` não aciona o `terminate` em spot, impedindo o auto-shutdown e o `terraform destroy`.
+
+**Exemplo real:** áudio de 2h com `large-v3` em `g4dn.xlarge` on-demand → ~5 minutos → **~$0.04**
 
 ---
 
