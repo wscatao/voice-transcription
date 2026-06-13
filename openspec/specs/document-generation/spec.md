@@ -58,6 +58,18 @@ O `generate-docs.py` SHALL ler a `OPENROUTER_API_KEY` exclusivamente via variáv
 - **WHEN** `OPENROUTER_API_KEY` não está definida em nenhuma das fontes
 - **THEN** o script SHALL encerrar com mensagem de erro clara solicitando que o usuário configure a variável, com exit code 1
 
+### Requirement: Disponibilidade local dos templates garantida antes da geração
+O `generate-docs.py` SHALL garantir que os arquivos de template estejam presentes localmente antes de iniciar qualquer etapa de processamento, baixando-os do S3 se necessário.
+
+#### Scenario: Templates ausentes são baixados antes do processamento
+- **WHEN** `generate-docs.py` é invocado e um ou mais arquivos de template não existem em `input/`
+- **THEN** o sistema SHALL executar o download do S3 como primeira etapa, antes de ler a transcrição ou chamar a API
+- **THEN** o fluxo SHALL prosseguir normalmente após o download bem-sucedido
+
+#### Scenario: Falha no download não silencia o erro
+- **WHEN** o download automático de templates falha (credenciais, arquivo ausente no S3, rede)
+- **THEN** o sistema SHALL encerrar com mensagem de erro clara e exit code 1, sem chegar à etapa de chamada de API
+
 ### Requirement: Saída com nomenclatura padronizada
 O `generate-docs.py` SHALL salvar os arquivos gerados em `output/` seguindo o padrão `YYYYMMDD-<description>-ata.docx` e `YYYYMMDD-<description>-resumo.docx`.
 
