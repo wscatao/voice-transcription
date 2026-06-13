@@ -1,28 +1,66 @@
-# 🎙️ Voice Transcription
+# Voice Transcription + Document Generation
 
-CLI de transcrição de áudio usando [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) — processamento local via CPU ou em GPU na AWS para arquivos longos.
-
----
-
-## ✨ Funcionalidades
-
-- 🎯 Transcrição de alta qualidade com o modelo Whisper (tiny → large-v3)
-- 🌍 Detecção automática de idioma ou especificação explícita
-- 🔇 Filtro VAD — remove silêncio e ruído de fundo (ideal para reuniões)
-- 📊 Barra de progresso com estimativa de tempo restante
-- ☁️ Deploy automatizado na AWS com GPU NVIDIA (T4 / A10G)
-- 💸 Uso de spot instances para economia de até 70%
-- 🔒 Sem SSH — acesso via AWS SSM Session Manager
+CLI de transcrição de áudio usando [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) e geração automática de atas e resumos via OpenRouter — processamento local via CPU ou em GPU na AWS para arquivos longos.
 
 ---
 
-## 🛠️ Formatos Suportados
+## Funcionalidades
+
+- Transcrição de alta qualidade com o modelo Whisper (tiny → large-v3)
+- Detecção automática de idioma ou especificação explícita
+- Filtro VAD — remove silêncio e ruído de fundo (ideal para reuniões)
+- Barra de progresso com estimativa de tempo restante
+- Deploy automatizado na AWS com GPU NVIDIA (T4 / A10G)
+- Upload multipart com progress bar para arquivos grandes
+- Visibilidade do progresso da EC2 em tempo real (sem SSM)
+- Nomenclatura padronizada `YYYYMMDD-<descrição>` em todos os arquivos
+- Geração de ata e resumo `.docx` via IA (OpenRouter)
+- Uso de spot instances para economia de até 70%
+- Sem SSH — acesso via AWS SSM Session Manager
+
+---
+
+## Formatos Suportados
 
 `mp3` • `mp4` • `wav` • `m4a` • `ogg` • `flac` • `webm` • `mkv`
 
 ---
 
-## 🚀 Início Rápido (local)
+## Fluxo Completo
+
+```
+Fase 1 — Transcrição na AWS
+────────────────────────────────────────────────────────────────
+./transcribe-aws.sh input/audio.m4a --description "assembleia-maio"
+
+  Local (multipart upload + progress bar)
+    → S3: input/20260514-assembleia-maio.m4a
+
+  EC2 g4dn.xlarge (GPU T4)
+    → faster-whisper large-v3
+    → escreve progresso em S3 a cada 30s (você acompanha no terminal)
+    → S3: output/20260514-assembleia-maio-transcricao.txt
+
+  Download local
+    → output/20260514-assembleia-maio-transcricao.txt
+
+Fase 2 — Geração de Documentos (local)
+────────────────────────────────────────────────────────────────
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
+  --transcript output/20260514-assembleia-maio-transcricao.txt \
+  --agenda input/ordem_dia_reuniao.pdf \
+  --template-ata input/ata_reuniao.docx \
+  --template-resumo input/resumo_reuniao.docx \
+  --description "assembleia-maio"
+
+  OpenRouter (google/gemini-2.0-flash-lite-001)
+    → output/20260514-assembleia-maio-ata.docx
+    → output/20260514-assembleia-maio-resumo.docx
+```
+
+---
+
+## Início Rápido (local)
 
 ### Pré-requisitos
 
@@ -37,56 +75,27 @@ CLI de transcrição de áudio usando [`faster-whisper`](https://github.com/SYST
 uv venv ~/.venvs/voice-transcription --python 3.11
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv sync
 
-# Transcrever um arquivo
+# Transcrever um arquivo localmente
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run transcribe.py input/audio.mp3
 ```
 
-### Opções da CLI
+### Opções da CLI de transcrição
 
 ```
 uso: transcribe.py <audio_file> [opções]
 
-argumentos:
   audio_file              Caminho para o arquivo de áudio
-
-opções:
   -o, --output PATH       Arquivo ou pasta de saída (padrão: output/<nome>.txt)
   -l, --language LANG     Idioma do áudio, ex: pt, en (padrão: detecção automática)
   -m, --model MODEL       Modelo Whisper: tiny, base, small, medium, large-v3 (padrão: medium)
-  --beam-size N           Tamanho do beam search — maior = melhor qualidade (padrão: 10)
-  --vad-filter            Ativa filtro de silêncio/ruído (padrão: ativado)
-  --no-vad-filter         Desativa o filtro VAD
+  --beam-size N           Tamanho do beam search (padrão: 10)
   --device DEVICE         cpu ou cuda (padrão: cpu)
-  --compute-type TYPE     int8, float16, float32 (padrão: int8 para cpu, float16 para cuda)
-```
-
-### Exemplos
-
-```bash
-# Transcrição básica em português
-uv run transcribe.py input/reuniao.m4a --language pt
-
-# Máxima qualidade, saída específica
-uv run transcribe.py input/audio.mp3 --model large-v3 --language pt --output output/resultado.txt
-
-# Sem filtro VAD (música, narração contínua)
-uv run transcribe.py input/podcast.mp3 --no-vad-filter
+  --compute-type TYPE     int8, float16, float32
 ```
 
 ---
 
-## 🤖 Modelos Disponíveis
-
-| Modelo | VRAM | Velocidade | Qualidade |
-|--------|------|------------|-----------|
-| `tiny` / `base` | ~1 GB | ⚡⚡⚡ | ⭐⭐ |
-| `small` | ~2 GB | ⚡⚡ | ⭐⭐⭐ |
-| **`medium`** | ~5 GB | ⚡ | ⭐⭐⭐⭐ — **padrão** |
-| `large-v3` | ~10 GB | 🐢 | ⭐⭐⭐⭐⭐ — recomendado para AWS |
-
----
-
-## ☁️ Deploy na AWS (GPU)
+## Deploy na AWS (GPU)
 
 Para áudios longos, use a infraestrutura AWS com GPU NVIDIA para transcrever até **20x mais rápido** que CPU.
 
@@ -115,39 +124,107 @@ Configure o bucket em `transcribe-aws.sh`:
 BUCKET_NAME="voice-transcription-seunome-2026"
 ```
 
-### Uso (automático)
+### Uso
 
 ```bash
-# Fluxo completo: upload → EC2 GPU → download → destroy
-./transcribe-aws.sh input/reuniao.m4a
+# Fluxo completo: upload multipart → EC2 GPU → progress em tempo real → download → destroy
+./transcribe-aws.sh input/reuniao.m4a --description "assembleia-alexandria-maio"
 
 # Com opções
-./transcribe-aws.sh input/audio.mp4 --language en --model large-v3 --no-spot
+./transcribe-aws.sh input/audio.mp4 \
+  --description "reuniao-produto-sprint-42" \
+  --language pt \
+  --model large-v3 \
+  --no-spot
 ```
 
-O script cuida de tudo: upload do código e áudio para o S3, provisiona a EC2, aguarda a transcrição terminar, baixa o resultado e destrói a infraestrutura.
+O argumento `--description` é obrigatório. Ele define o prefixo de todos os arquivos gerados.
 
-### Monitoramento via SSM
+### Progresso em tempo real
 
-```bash
-# Conectar na instância sem SSH
-aws ssm start-session --target <instance-id> --region us-east-1
+Enquanto a EC2 transcreve, o terminal exibe o progresso sem precisar de SSM:
 
-# Ver log em tempo real (dentro da sessão — use sudo su - primeiro)
-sudo su -
-tail -f /var/log/transcription.log
+```
+▶ [4/4] Aguardando conclusão da transcrição...
+
+  [20:15:33] 74% · ETA 00:02:10 · 19.3x real-time
+  └─ [1:24:17 → 1:24:22] "...o balancete do exercício..."
+  [20:16:03] 82% · ETA 00:01:40 · 19.8x real-time
+  └─ [1:33:05 → 1:33:11] "...a proposta foi aprovada..."
 ```
 
-### Verificar resultado no S3
+### Nomenclatura dos arquivos
 
-```bash
-aws s3 ls s3://SEU-BUCKET/output/ --human-readable
-aws s3 cp s3://SEU-BUCKET/output/audio.txt output/
-```
+Todos os arquivos seguem o padrão `YYYYMMDD-<description>-<tipo>.<ext>`:
+
+| Arquivo | Exemplo |
+|---|---|
+| Áudio no S3 | `input/20260514-assembleia-alexandria.m4a` |
+| Transcrição | `output/20260514-assembleia-alexandria-transcricao.txt` |
+| Ata gerada | `output/20260514-assembleia-alexandria-ata.docx` |
+| Resumo gerado | `output/20260514-assembleia-alexandria-resumo.docx` |
 
 ---
 
-## 💰 Custos AWS Estimados
+## Geração de Documentos
+
+Após a transcrição, gere ata e resumo formatados automaticamente via IA.
+
+### Configuração da API Key
+
+Crie um arquivo `.env` na raiz do projeto (nunca sobe para o git):
+
+```bash
+OPENROUTER_API_KEY=sk-or-...
+```
+
+Ou exporte a variável de ambiente antes de executar:
+
+```bash
+export OPENROUTER_API_KEY=sk-or-...
+```
+
+### Templates
+
+Coloque os templates `.docx` (com papel timbrado) em `input/`:
+
+```
+input/
+├── ata_reuniao.docx        # Template de ata — usado como referência de estilo
+├── resumo_reuniao.docx     # Template de resumo executivo
+└── ordem_dia_reuniao.pdf   # Pauta/edital da reunião (fornecido por reunião)
+```
+
+Os templates são exemplos de documentos reais — a IA aprende o estilo e reproduz para a nova reunião.
+
+### Uso
+
+```bash
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
+  --transcript output/20260514-assembleia-alexandria-transcricao.txt \
+  --agenda input/ordem_dia_reuniao.pdf \
+  --template-ata input/ata_reuniao.docx \
+  --template-resumo input/resumo_reuniao.docx \
+  --description "assembleia-alexandria-maio"
+```
+
+### Opções
+
+```
+  --transcript PATH       Arquivo .txt com a transcrição (obrigatório)
+  --agenda PATH           PDF com a ordem do dia / pauta (obrigatório)
+  --template-ata PATH     Template .docx de ata (obrigatório)
+  --template-resumo PATH  Template .docx de resumo (obrigatório)
+  --description TEXT      Descrição para nomenclatura dos arquivos (obrigatório)
+```
+
+### Modelo
+
+`google/gemini-2.0-flash-lite-001` via OpenRouter — contexto de 1M tokens (suporta transcrições de qualquer duração), custo ~$0,01 por execução completa.
+
+---
+
+## Custos AWS Estimados
 
 | Instância | GPU | VRAM | On-demand | Spot (~70% off) |
 |-----------|-----|------|-----------|-----------------|
@@ -158,18 +235,20 @@ aws s3 cp s3://SEU-BUCKET/output/audio.txt output/
 
 ---
 
-## 🏗️ Arquitetura
+## Arquitetura
 
 ```
 voice-transcription/
-├── transcribe.py            # CLI principal
-├── transcribe-aws.sh        # Orquestração do ciclo AWS completo
+├── transcribe.py            # CLI de transcrição (roda localmente ou na EC2)
+├── transcribe-aws.sh        # Orquestra Fase 1: upload → EC2 → download
+├── upload_s3.py             # Multipart upload com progress bar (boto3)
+├── generate-docs.py         # Fase 2: transcrição → ata + resumo .docx
 ├── terraform/
 │   ├── permanent/           # IAM role, S3 bucket (criado uma vez)
 │   └── transient/           # EC2 efêmera (criada e destruída por job)
 │       └── user_data.sh.tpl # Script que roda na EC2 ao inicializar
-├── input/                   # Áudios para transcrever (não versionado)
-└── output/                  # Transcrições geradas (não versionado)
+├── input/                   # Áudios, templates e pautas (não versionado)
+└── output/                  # Transcrições e documentos gerados (não versionado)
 ```
 
 ### Como funciona o deploy AWS
@@ -178,28 +257,29 @@ voice-transcription/
 Local                          S3                        EC2 (GPU)
   │                             │                            │
   ├─── upload código ──────────►│                            │
-  ├─── upload áudio ───────────►│                            │
+  ├─── upload áudio (mp) ──────►│ input/YYYYMMDD-desc.m4a   │
   ├─── terraform apply ─────────────────────────────────────►│
   │                             │◄─── download código ───────┤
   │                             │◄─── download áudio ────────┤
-  │                             │      transcreve... ────────┤
+  │                             │      transcreve...          │
+  │◄─── status JSON (30s) ──────│◄─── escreve progresso ─────┤
   │                             │◄─── upload .txt ───────────┤
-  │◄─── download .txt ──────────┤      shutdown  ────────────┤
-  └─── terraform destroy ───────────────────────────────────►│ (terminated)
+  │◄─── download .txt ──────────│ output/YYYYMMDD-desc.txt   │
+  └─── terraform destroy ────────────────────────────────────►│ (terminated)
 ```
 
-A EC2 **não tem inbound rules** — sem SSH, sem exposição pública. Acesso somente via SSM.
+A EC2 **não tem inbound rules** — sem SSH, sem exposição pública. Acesso somente via SSM (emergência).
 
 ---
 
-## 🔧 Desenvolvimento
+## Desenvolvimento
 
 ```bash
 # Lint
-UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run ruff check transcribe.py
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run ruff check transcribe.py generate-docs.py upload_s3.py
 
 # Format
-UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run ruff format transcribe.py
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run ruff format transcribe.py generate-docs.py upload_s3.py
 
 # Adicionar dependência
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv add <pacote>
@@ -207,7 +287,7 @@ UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv add <pacote>
 
 ---
 
-## ⚠️ Nota sobre AMD GPU (local)
+## Nota sobre AMD GPU (local)
 
 O backend CTranslate2 do `faster-whisper` **não suporta ROCm**. A GPU AMD Radeon RX 6650 XT não é utilizada — todo o processamento local roda em CPU com `int8`.
 
