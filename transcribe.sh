@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# transcribe-aws.sh — Orquestra o ciclo completo de transcrição na AWS
-# Uso: ./transcribe-aws.sh <arquivo-audio> --description <desc> [--language pt] [--model large-v3] [--force-upload]
+# transcribe.sh — Orquestra o ciclo completo: transcrição na AWS + geração de documentos
+# Uso: ./transcribe.sh --description <desc> [opções]
+# O áudio é detectado automaticamente de input/audio/ (deve haver exatamente um arquivo).
 set -euo pipefail
 
 # ─────────────────────────────────────────────
@@ -15,24 +16,100 @@ USE_SPOT="false"
 # ─────────────────────────────────────────────
 # Parse de argumentos
 # ─────────────────────────────────────────────
+_help() {
+  cat <<EOF
+Uso: $0 --description <desc> [opções]
+
+O áudio é detectado automaticamente de input/audio/ (deve haver exatamente um arquivo).
+Para especificar manualmente: $0 --audio <caminho> --description <desc>
+
+Opções obrigatórias:
+  --description TEXT       Prefixo para nomear todos os arquivos gerados
+                           Ex: "assembleia-maio" → 20260514-assembleia-maio-ata.docx
+
+Opções de entrada:
+  --audio PATH             Força o uso de um arquivo de áudio específico
+                           (padrão: detecta automaticamente em input/audio/)
+
+Opções de transcrição:
+  --language LANG          Idioma do áudio (padrão: pt)
+  --model MODEL            Modelo Whisper: tiny, base, small, medium, large-v3 (padrão: large-v3)
+  --force-upload           Reenvia o áudio ao S3 mesmo que já exista
+
+Opções de infraestrutura:
+  --no-spot                Usa instância on-demand em vez de spot (mais estável, mais caro)
+
+Opções de documentos:
+  --skip-docs              Pula a fase 2 (geração de ata e resumo) — entrega só a transcrição
+                           Contexto: coloque PDFs/TXT em input/context/ para enriquecer a ata
+
+  -h, --help               Exibe esta ajuda
+
+Exemplos:
+  # Fluxo completo (áudio detectado automaticamente)
+  $0 --description "assembleia-maio"
+
+  # Especificando o áudio manualmente
+  $0 --audio input/audio/reuniao.m4a --description "assembleia-maio"
+
+  # Só transcrição, sem gerar documentos
+  $0 --description "assembleia-maio" --skip-docs
+
+  # Com modelo menor (mais rápido, menor qualidade)
+  $0 --description "assembleia-maio" --model medium
+
+Saídas geradas em output/:
+  YYYYMMDD-<description>-transcricao.txt
+  YYYYMMDD-<description>-ata.docx
+  YYYYMMDD-<description>-resumo.docx
+EOF
+  exit 0
+}
+
 AUDIO_FILE=""
 DESCRIPTION=""
 FORCE_UPLOAD="false"
+SKIP_DOCS="false"
 while [[ $# -gt 0 ]]; do
   case $1 in
+    -h|--help)      _help ;;
     --description)  DESCRIPTION="$2"; shift 2 ;;
+    --audio)        AUDIO_FILE="$2";  shift 2 ;;
     --language)     LANGUAGE="$2";    shift 2 ;;
     --model)        MODEL="$2";       shift 2 ;;
     --no-spot)      USE_SPOT="false"; shift ;;
     --force-upload) FORCE_UPLOAD="true"; shift ;;
-    -*)            echo "Opção desconhecida: $1"; exit 1 ;;
-    *)             AUDIO_FILE="$1";  shift ;;
+    --skip-docs)    SKIP_DOCS="true"; shift ;;
+    -*)            echo "Opção desconhecida: $1. Use --help para ver as opções."; exit 1 ;;
+    *)             echo "Opção desconhecida: $1. Use --help para ver as opções."; exit 1 ;;
   esac
 done
 
+# Auto-detect audio file from input/audio/ if not specified
 if [[ -z "$AUDIO_FILE" ]]; then
-  echo "Uso: $0 <arquivo-audio> --description <desc> [--language pt] [--model large-v3] [--no-spot]"
-  exit 1
+  AUDIO_DIR="input/audio"
+  if [[ ! -d "$AUDIO_DIR" ]]; then
+    echo "Erro: pasta $AUDIO_DIR não encontrada."
+    exit 1
+  fi
+  mapfile -t AUDIO_FILES < <(find "$AUDIO_DIR" -maxdepth 1 -type f \( \
+    -iname "*.mp3" -o -iname "*.mp4" -o -iname "*.m4a" -o -iname "*.wav" \
+    -o -iname "*.ogg" -o -iname "*.flac" -o -iname "*.webm" -o -iname "*.mkv" \
+  \) | sort)
+  if [[ ${#AUDIO_FILES[@]} -eq 0 ]]; then
+    echo "Erro: nenhum arquivo de áudio encontrado em $AUDIO_DIR"
+    echo "Formatos suportados: mp3, mp4, m4a, wav, ogg, flac, webm, mkv"
+    exit 1
+  fi
+  if [[ ${#AUDIO_FILES[@]} -gt 1 ]]; then
+    echo "Erro: múltiplos arquivos de áudio encontrados em $AUDIO_DIR — especifique qual usar:"
+    for f in "${AUDIO_FILES[@]}"; do echo "  $f"; done
+    echo ""
+    echo "Use: $0 --audio <arquivo> --description <desc>"
+    exit 1
+  fi
+  AUDIO_FILE="${AUDIO_FILES[0]}"
+  echo "  Áudio detectado automaticamente: $AUDIO_FILE"
 fi
 
 if [[ -z "$DESCRIPTION" ]]; then
@@ -58,15 +135,19 @@ S3_STATUS_KEY="status/${FILE_PREFIX}.json"
 S3_OUTPUT_KEY="output/${FILE_PREFIX}-transcricao.txt"
 LOCAL_OUTPUT="output/${FILE_PREFIX}-transcricao.txt"
 
+DOCS_STATUS="sim"
+[[ "$SKIP_DOCS" == "true" ]] && DOCS_STATUS="não (--skip-docs)"
+
 echo "════════════════════════════════════════════"
-echo "  Voice Transcription — AWS"
+echo "  Voice Transcription — AWS + Documentos"
 echo "════════════════════════════════════════════"
-echo "  Áudio     : $AUDIO_FILE"
-echo "  Prefixo   : $FILE_PREFIX"
-echo "  Bucket    : $BUCKET_NAME"
-echo "  Idioma    : $LANGUAGE"
-echo "  Modelo    : $MODEL"
-echo "  Spot      : $USE_SPOT"
+echo "  Áudio       : $AUDIO_FILE"
+echo "  Prefixo     : $FILE_PREFIX"
+echo "  Bucket      : $BUCKET_NAME"
+echo "  Idioma      : $LANGUAGE"
+echo "  Modelo      : $MODEL"
+echo "  Spot        : $USE_SPOT"
+echo "  Gerar docs  : $DOCS_STATUS"
 echo "════════════════════════════════════════════"
 
 # ─────────────────────────────────────────────
@@ -185,14 +266,19 @@ rm -f "$STATUS_TMPFILE"
 # Download da transcrição
 # ─────────────────────────────────────────────
 echo ""
-echo "  Baixando transcrição..."
+echo "  Baixando transcrição do S3..."
 mkdir -p output
 
+TRANSCRIPT_OK=false
 if aws s3 cp "s3://$BUCKET_NAME/$S3_OUTPUT_KEY" "$LOCAL_OUTPUT" 2>/dev/null; then
-  echo "  ✓ Transcrição salva em: $LOCAL_OUTPUT"
+  SIZE_KB=$(du -k "$LOCAL_OUTPUT" | cut -f1)
+  echo "  ✓ Transcrição salva: $LOCAL_OUTPUT (${SIZE_KB} KB)"
+  TRANSCRIPT_OK=true
 else
-  echo "  ⚠ Transcrição não encontrada em s3://$BUCKET_NAME/$S3_OUTPUT_KEY"
-  echo "    Verifique o log: aws ssm start-session --target $INSTANCE_ID --region us-east-1"
+  echo ""
+  echo "  ✗ ERRO: transcrição não encontrada em s3://$BUCKET_NAME/$S3_OUTPUT_KEY"
+  echo "    O arquivo pode não ter sido gerado por erro na EC2."
+  echo "    Para investigar: aws ssm start-session --target $INSTANCE_ID --region us-east-1"
 fi
 
 # Remove status do S3
@@ -213,18 +299,59 @@ terraform destroy \
   -var="use_spot=$USE_SPOT" \
   -auto-approve
 cd - > /dev/null
-
 echo "  ✓ Infraestrutura destruída"
+
+# ─────────────────────────────────────────────
+# Fase 2: Geração de documentos
+# ─────────────────────────────────────────────
 echo ""
 echo "════════════════════════════════════════════"
-echo "  Concluído!"
-[[ -f "$LOCAL_OUTPUT" ]] && echo "  Resultado : $LOCAL_OUTPUT"
+echo "  Fase 1 concluída — Transcrição AWS"
+echo "════════════════════════════════════════════"
+
+if [[ "$SKIP_DOCS" == "true" ]]; then
+  echo ""
+  echo "  ↷ Geração de documentos ignorada (--skip-docs)"
+  echo ""
+  echo "  Para gerar depois:"
+  echo "  ./generate-docs.sh $LOCAL_OUTPUT --description \"$DESCRIPTION\""
+  echo ""
+  echo "════════════════════════════════════════════"
+  echo "  Concluído!"
+  [[ -f "$LOCAL_OUTPUT" ]] && echo "  Transcrição: $LOCAL_OUTPUT"
+  echo "════════════════════════════════════════════"
+  exit 0
+fi
+
+if [[ "$TRANSCRIPT_OK" == "false" ]]; then
+  echo ""
+  echo "  ✗ Fase 2 CANCELADA — arquivo de transcrição não encontrado"
+  echo "    Caminho esperado: $LOCAL_OUTPUT"
+  echo "    Corrija o erro acima e gere os documentos manualmente:"
+  echo "    ./generate-docs.sh $LOCAL_OUTPUT --description \"$DESCRIPTION\""
+  echo ""
+  echo "════════════════════════════════════════════"
+  exit 1
+fi
+
 echo ""
-echo "  Próximo passo — gerar documentos:"
-echo "  UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \\"
-echo "    --transcript $LOCAL_OUTPUT \\"
-echo "    --agenda input/<pauta>.pdf \\"
-echo "    --template-ata input/ata_reuniao.docx \\"
-echo "    --template-resumo input/resumo_reuniao.docx \\"
-echo "    --description \"$DESCRIPTION\""
+echo "▶ [Fase 2] Gerando ata e resumo..."
+echo "  Transcrição : $LOCAL_OUTPUT"
+echo "  Contexto    : input/context/ ($(ls input/context/ 2>/dev/null | wc -l | tr -d ' ') arquivo(s))"
+echo "  Descrição   : $DESCRIPTION"
+echo ""
+
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
+  --transcript "$LOCAL_OUTPUT" \
+  --description "$DESCRIPTION"
+
+echo ""
+echo "════════════════════════════════════════════"
+echo "  Pipeline concluído com sucesso!"
+echo "════════════════════════════════════════════"
+ATA_FILE="output/$(date +%Y%m%d)-${NORM_DESC}-ata.docx"
+RESUMO_FILE="output/$(date +%Y%m%d)-${NORM_DESC}-resumo.docx"
+[[ -f "$LOCAL_OUTPUT" ]]  && echo "  Transcrição : $LOCAL_OUTPUT"
+[[ -f "$ATA_FILE" ]]      && echo "  Ata         : $ATA_FILE"
+[[ -f "$RESUMO_FILE" ]]   && echo "  Resumo      : $RESUMO_FILE"
 echo "════════════════════════════════════════════"

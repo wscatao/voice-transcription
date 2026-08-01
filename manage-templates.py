@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Manage Word/image templates stored in S3.
+"""Manage text/image templates stored in S3.
 
 Subcommands:
-  upload    Push local input/ templates to S3
-  download  Pull templates from S3 to input/ (--force to overwrite)
-  list      Show templates currently stored in S3
+  upload        Push local templates to S3
+  download      Pull templates from S3 (--force to overwrite)
+  list          Show templates currently stored in S3
+  extract-text  Extract text from legacy .docx files and save as .txt in templates/
 """
 
 import argparse
@@ -14,6 +15,7 @@ from pathlib import Path
 import boto3
 import structlog
 from botocore.exceptions import ClientError, NoCredentialsError
+from docx import Document
 
 log = structlog.get_logger()
 
@@ -21,14 +23,41 @@ S3_BUCKET = "voice-transcription-adcond-2026"
 S3_PREFIX = "templates"
 
 TEMPLATES: list[tuple[Path, str]] = [
-    (Path("input/ata_reuniao.docx"),   f"{S3_PREFIX}/ata_reuniao.docx"),
-    (Path("input/resumo_reuniao.docx"), f"{S3_PREFIX}/resumo_reuniao.docx"),
-    (Path("input/timbre.png"),          f"{S3_PREFIX}/timbre.png"),
+    (Path("templates/ata_exemplo.txt"),    f"{S3_PREFIX}/ata_exemplo.txt"),
+    (Path("templates/resumo_exemplo.txt"), f"{S3_PREFIX}/resumo_exemplo.txt"),
+    (Path("images/timbre.png"),            f"{S3_PREFIX}/timbre.png"),
 ]
 
 
 def _s3_client():
     return boto3.client("s3")
+
+
+def _extract_docx_text(docx_path: Path) -> str:
+    doc = Document(str(docx_path))
+    paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                if cell.text.strip():
+                    paragraphs.append(cell.text.strip())
+    return "\n".join(paragraphs)
+
+
+def cmd_extract_text(args: argparse.Namespace) -> None:
+    """Extract text from legacy .docx templates and save as .txt in templates/."""
+    mapping = [
+        (Path("input/ata_reuniao.docx"),    Path("templates/ata_exemplo.txt")),
+        (Path("input/resumo_reuniao.docx"), Path("templates/resumo_exemplo.txt")),
+    ]
+    Path("templates").mkdir(exist_ok=True)
+    for docx_path, txt_path in mapping:
+        if not docx_path.exists():
+            print(f"  Aviso: {docx_path} não encontrado — pulando", file=sys.stderr)
+            continue
+        text = _extract_docx_text(docx_path)
+        txt_path.write_text(text, encoding="utf-8")
+        print(f"  ✓ {txt_path} ({len(text)} chars)")
 
 
 def cmd_upload(args: argparse.Namespace) -> None:
@@ -66,7 +95,7 @@ def cmd_download(args: argparse.Namespace) -> None:
                 print(f"  ✗ não encontrado no S3: {s3_key}", file=sys.stderr)
             else:
                 raise
-    print(f"\n{downloaded} templates baixados para input/")
+    print(f"\n{downloaded} templates baixados")
 
 
 def cmd_list(args: argparse.Namespace) -> None:
@@ -90,20 +119,21 @@ def cmd_list(args: argparse.Namespace) -> None:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Gerencia os templates Word/imagem armazenados no S3.",
+        description="Gerencia os templates de texto/imagem armazenados no S3.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Exemplos:\n"
             "  uv run manage-templates.py upload\n"
             "  uv run manage-templates.py list\n"
             "  uv run manage-templates.py download --force\n"
+            "  uv run manage-templates.py extract-text  # migração única a partir dos .docx originais\n"
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("upload", help="Envia os templates locais (input/) para o S3")
+    sub.add_parser("upload", help="Envia os templates locais para o S3")
 
-    dl = sub.add_parser("download", help="Baixa os templates do S3 para input/")
+    dl = sub.add_parser("download", help="Baixa os templates do S3 para os caminhos locais")
     dl.add_argument(
         "--force",
         action="store_true",
@@ -111,6 +141,11 @@ def _parse_args() -> argparse.Namespace:
     )
 
     sub.add_parser("list", help="Lista os templates armazenados no S3")
+
+    sub.add_parser(
+        "extract-text",
+        help="Extrai texto dos .docx originais em input/ e salva como .txt em templates/ (migração única)",
+    )
 
     return parser.parse_args()
 
@@ -124,6 +159,8 @@ def main() -> None:
             cmd_download(args)
         elif args.command == "list":
             cmd_list(args)
+        elif args.command == "extract-text":
+            cmd_extract_text(args)
     except NoCredentialsError:
         print(
             "Erro: credenciais AWS não encontradas.\n"

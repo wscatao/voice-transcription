@@ -31,7 +31,7 @@ CLI de transcrição de áudio usando [`faster-whisper`](https://github.com/SYST
 ```
 Fase 1 — Transcrição na AWS
 ────────────────────────────────────────────────────────────────
-./transcribe-aws.sh input/audio.m4a --description "assembleia-maio"
+./transcribe.sh input/audio/<arquivo>.m4a --description "assembleia-maio"
 
   Local (multipart upload + progress bar)
     → S3: input/20260514-assembleia-maio.m4a
@@ -46,14 +46,12 @@ Fase 1 — Transcrição na AWS
 
 Fase 2 — Geração de Documentos (local)
 ────────────────────────────────────────────────────────────────
+# Coloque PDFs/TXT de pauta em input/context/ (pasta pode estar vazia)
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
   --transcript output/20260514-assembleia-maio-transcricao.txt \
-  --agenda input/ordem_dia_reuniao.pdf \
-  --template-ata input/ata_reuniao.docx \
-  --template-resumo input/resumo_reuniao.docx \
   --description "assembleia-maio"
 
-  OpenRouter (google/gemini-2.0-flash-lite-001)
+  OpenRouter (anthropic/claude-sonnet-4-6)
     → output/20260514-assembleia-maio-ata.docx
     → output/20260514-assembleia-maio-resumo.docx
 ```
@@ -76,7 +74,7 @@ uv venv ~/.venvs/voice-transcription --python 3.11
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv sync
 
 # Transcrever um arquivo localmente
-UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run transcribe.py input/audio.mp3
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run transcribe.py input/audio/<arquivo>.mp3
 ```
 
 ### Opções da CLI de transcrição
@@ -119,7 +117,7 @@ EOF
 terraform init && terraform apply
 ```
 
-Configure o bucket em `transcribe-aws.sh`:
+Configure o bucket em `transcribe.sh`:
 ```bash
 BUCKET_NAME="voice-transcription-seunome-2026"
 ```
@@ -128,10 +126,10 @@ BUCKET_NAME="voice-transcription-seunome-2026"
 
 ```bash
 # Fluxo completo: upload multipart → EC2 GPU → progress em tempo real → download → destroy
-./transcribe-aws.sh input/reuniao.m4a --description "assembleia-alexandria-maio"
+./transcribe.sh input/audio/reuniao.m4a --description "assembleia-alexandria-maio"
 
 # Com opções
-./transcribe-aws.sh input/audio.mp4 \
+./transcribe.sh input/audio/reuniao.mp4 \
   --description "reuniao-produto-sprint-42" \
   --language pt \
   --model large-v3
@@ -183,43 +181,49 @@ Ou exporte a variável de ambiente antes de executar:
 export OPENROUTER_API_KEY=sk-or-...
 ```
 
-### Templates
-
-Coloque os templates `.docx` (com papel timbrado) em `input/`:
+### Estrutura de pastas
 
 ```
 input/
-├── ata_reuniao.docx        # Template de ata — usado como referência de estilo
-├── resumo_reuniao.docx     # Template de resumo executivo
-└── ordem_dia_reuniao.pdf   # Pauta/edital da reunião (fornecido por reunião)
+  audio/          ← arquivos de áudio por reunião
+  context/        ← PDFs e .txt de pauta/contexto (pode estar vazia)
+images/
+  timbre.png      ← papel timbrado usado no cabeçalho dos .docx
+templates/
+  ata_exemplo.txt      ← exemplo de ata para few-shot da IA
+  resumo_exemplo.txt   ← exemplo de resumo para few-shot da IA
 ```
 
-Os templates são exemplos de documentos reais — a IA aprende o estilo e reproduz para a nova reunião.
+Os templates de texto e o timbre são sincronizados com S3 via `manage-templates.py` e baixados automaticamente se ausentes.
 
 ### Uso
 
 ```bash
+# Básico (contexto de input/context/ é carregado automaticamente se existir)
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
   --transcript output/20260514-assembleia-alexandria-transcricao.txt \
-  --agenda input/ordem_dia_reuniao.pdf \
-  --template-ata input/ata_reuniao.docx \
-  --template-resumo input/resumo_reuniao.docx \
+  --description "assembleia-alexandria-maio"
+
+# Com pasta de contexto explícita
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
+  --transcript output/20260514-assembleia-alexandria-transcricao.txt \
+  --agenda input/context/ \
   --description "assembleia-alexandria-maio"
 ```
 
 ### Opções
 
 ```
-  --transcript PATH       Arquivo .txt com a transcrição (obrigatório)
-  --agenda PATH           PDF com a ordem do dia / pauta (obrigatório)
-  --template-ata PATH     Template .docx de ata (obrigatório)
-  --template-resumo PATH  Template .docx de resumo (obrigatório)
-  --description TEXT      Descrição para nomenclatura dos arquivos (obrigatório)
+  --transcript PATH   Arquivo .txt com a transcrição (obrigatório)
+  --description TEXT  Descrição para nomenclatura dos arquivos (obrigatório)
+  --agenda PATH       Pasta com PDFs/.txt de contexto (padrão: input/context/)
+  --letterhead PATH   Imagem PNG do timbre (padrão: images/timbre.png)
+  --use-cached        Re-renderiza .docx sem chamar a API (usa cache do último run)
 ```
 
 ### Modelo
 
-`google/gemini-2.0-flash-lite-001` via OpenRouter — contexto de 1M tokens (suporta transcrições de qualquer duração), custo ~$0,01 por execução completa.
+`anthropic/claude-sonnet-4-6` via OpenRouter.
 
 ---
 
@@ -241,14 +245,20 @@ UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run generate-docs.py \
 ```
 voice-transcription/
 ├── transcribe.py            # CLI de transcrição (roda localmente ou na EC2)
-├── transcribe-aws.sh        # Orquestra Fase 1: upload → EC2 → download
+├── transcribe.sh        # Orquestra Fase 1: upload → EC2 → download
 ├── upload_s3.py             # Multipart upload com progress bar (boto3)
 ├── generate-docs.py         # Fase 2: transcrição → ata + resumo .docx
+├── manage-templates.py      # Sincroniza templates com S3
+├── generate-docs.sh         # Wrapper shell para generate-docs.py
 ├── terraform/
 │   ├── permanent/           # IAM role, S3 bucket (criado uma vez)
 │   └── transient/           # EC2 efêmera (criada e destruída por job)
 │       └── user_data.sh.tpl # Script que roda na EC2 ao inicializar
-├── input/                   # Áudios, templates e pautas (não versionado)
+├── input/
+│   ├── audio/               # Áudios de reunião (não versionado)
+│   └── context/             # Pautas e documentos de contexto (não versionado)
+├── images/                  # Ativos estáticos (timbre.png)
+├── templates/               # Exemplos textuais para few-shot da IA
 └── output/                  # Transcrições e documentos gerados (não versionado)
 ```
 

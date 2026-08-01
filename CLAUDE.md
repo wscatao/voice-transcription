@@ -23,13 +23,27 @@ UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv add <package>
 UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run transcribe.py <audio_file>
 ```
 
+## Directory Structure
+
+```
+input/
+  audio/      ← audio files for transcription (.m4a, .mp3, .wav, etc.)
+  context/    ← optional context documents per meeting (PDF, .txt, .md)
+images/       ← static assets shared across meetings (timbre.png)
+templates/    ← text examples used as few-shot context for the AI
+  ata_exemplo.txt
+  resumo_exemplo.txt
+output/       ← generated .txt transcripts and .docx documents
+```
+
 ## Running
 
 ```bash
-UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run transcribe.py <audio_file> [--output <file>] [--language pt] [--model small]
+# Transcription
+UV_PROJECT_ENVIRONMENT=~/.venvs/voice-transcription uv run transcribe.py input/audio/<file>.m4a [--output <file>] [--language pt] [--model small]
 ```
 
-Audio files go in the `input/` folder. Transcriptions are saved to `output/` by default (created if absent).
+Audio files go in the `input/audio/` folder. Transcriptions are saved to `output/` by default (created if absent).
 
 ## Models
 
@@ -109,7 +123,7 @@ Two Terraform modules under `terraform/`:
 ### Full automated flow (recommended)
 
 ```bash
-./transcribe-aws.sh input/audio.m4a [--language pt] [--model large-v3]
+./transcribe.sh input/audio/<file>.m4a [--language pt] [--model large-v3]
 ```
 
 This script handles: S3 upload → `terraform apply` → polling until instance terminates → S3 download → `terraform destroy`.
@@ -121,7 +135,7 @@ This script handles: S3 upload → `terraform apply` → polling until instance 
 aws s3 cp transcribe.py s3://<bucket>/code/
 aws s3 cp pyproject.toml s3://<bucket>/code/
 aws s3 cp uv.lock s3://<bucket>/code/
-aws s3 cp input/audio.m4a s3://<bucket>/input/
+aws s3 cp input/audio/<file>.m4a s3://<bucket>/input/
 
 # 2. Apply terraform (edit terraform/transient/terraform.tfvars first)
 cd terraform/transient && terraform apply -auto-approve
@@ -162,9 +176,9 @@ aws s3 ls s3://<bucket>/output/
 - Cota spot para instâncias G: **pedido de aumento em andamento** (quota code `L-3819A6DF`, de 0 → 4). Enquanto não aprovado, usar `use_spot = false` no `terraform.tfvars`
 
 ### Fluxo atual (semi-manual)
-O `transcribe-aws.sh` automatiza tudo, mas ainda não foi validado end-to-end. O fluxo manual testado e funcionando é:
+O `transcribe.sh` automatiza tudo, mas ainda não foi validado end-to-end. O fluxo manual testado e funcionando é:
 
-1. Arquivos de código e áudio já estão no S3 (`code/` e `input/`)
+1. Arquivos de código e áudio já estão no S3 (`code/` e `input/`) — áudio em `input/audio/`
 2. `cd terraform/transient && terraform apply -auto-approve`
 3. Conectar via SSM: `aws ssm start-session --target <instance-id> --region us-east-1`
 4. `sudo su -` → rodar transcrição manualmente com `LD_LIBRARY_PATH` e symlink CUDA (ver seção AWS Deployment)
@@ -177,7 +191,7 @@ O `user_data.sh.tpl` falhou na primeira execução por dois bugs já corrigidos:
 - `HOME` não definido para root → `uv` não encontrado no PATH
 - AMI usa CUDA 13, CTranslate2 busca `libcublas.so.12` → symlink necessário
 
-Ambos os fixes já estão no `user_data.sh.tpl`. **A próxima execução via `transcribe-aws.sh` deve funcionar de ponta a ponta sem intervenção manual.**
+Ambos os fixes já estão no `user_data.sh.tpl`. **A próxima execução via `transcribe.sh` deve funcionar de ponta a ponta sem intervenção manual.**
 
 ### Performance observada
 - Áudio de ~2h (`audio_reuniao.m4a`, 99 MB, m4a) transcrito em ~5 min

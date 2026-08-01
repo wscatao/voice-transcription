@@ -23,9 +23,9 @@ Todos os arquivos gerados pelo pipeline SHALL seguir o padrão `YYYYMMDD-<descri
 - **THEN** os arquivos de saída SHALL ser `output/20260514-assembleia-abril-ata.docx` e `output/20260514-assembleia-abril-resumo.docx`
 
 ### Requirement: Description obrigatória via argumento CLI
-O `transcribe-aws.sh` SHALL exigir o argumento `--description` e encerrar com erro explicativo se não for fornecido.
+O `transcribe.sh` SHALL exigir o argumento `--description` e encerrar com erro explicativo se não for fornecido.
 
 #### Scenario: Execução sem --description
-- **WHEN** `transcribe-aws.sh` é chamado sem `--description`
+- **WHEN** `transcribe.sh` é chamado sem `--description`
 - **THEN** o script SHALL exibir a mensagem de uso e encerrar com exit code 1
 

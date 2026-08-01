@@ -19,7 +19,7 @@ Durante a transcrição, a instância EC2 SHALL escrever um arquivo JSON de stat
 - **THEN** SHALL escrever `{"phase": "done", "progress_pct": 100}` no S3 antes do shutdown
 
 ### Requirement: Script local faz polling do status e exibe progresso
-O `transcribe-aws.sh` SHALL monitorar o arquivo de status no S3 e exibir o progresso da EC2 no terminal do usuário sem exigir conexão SSM.
+O `transcribe.sh` SHALL monitorar o arquivo de status no S3 e exibir o progresso da EC2 no terminal do usuário sem exigir conexão SSM.
 
 #### Scenario: Exibição do progresso durante transcrição
 - **WHEN** o arquivo de status está disponível no S3 e `phase` é `"transcribing"`

@@ -20,7 +20,6 @@ from botocore.exceptions import ClientError, NoCredentialsError
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 from dotenv import load_dotenv
 from pypdf import PdfReader
@@ -33,15 +32,22 @@ log = structlog.get_logger()
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-4-6"
 
-# Width of letterhead image inside the Word header (same as original template)
+# Width of letterhead image inside the Word header
 LETTERHEAD_WIDTH_CM = 6.24
+
+# Fixed paths for text examples used as few-shot context in AI prompts
+ATA_EXEMPLO_PATH    = Path("templates/ata_exemplo.txt")
+RESUMO_EXEMPLO_PATH = Path("templates/resumo_exemplo.txt")
+
+# Default letterhead image path
+LETTERHEAD_DEFAULT = Path("images/timbre.png")
 
 # S3 templates — canonical local paths and their S3 keys
 S3_BUCKET = "voice-transcription-adcond-2026"
 TEMPLATE_FILES: list[tuple[Path, str]] = [
-    (Path("input/ata_reuniao.docx"),    "templates/ata_reuniao.docx"),
-    (Path("input/resumo_reuniao.docx"), "templates/resumo_reuniao.docx"),
-    (Path("input/timbre.png"),          "templates/timbre.png"),
+    (ATA_EXEMPLO_PATH,              "templates/ata_exemplo.txt"),
+    (RESUMO_EXEMPLO_PATH,           "templates/resumo_exemplo.txt"),
+    (LETTERHEAD_DEFAULT,            "templates/timbre.png"),
 ]
 
 
@@ -50,11 +56,7 @@ TEMPLATE_FILES: list[tuple[Path, str]] = [
 # ─────────────────────────────────────────────
 
 def ensure_templates() -> None:
-    """Download any missing template files from S3 before processing begins.
-
-    Checks only the canonical paths (input/*.docx, input/timbre.png).
-    No-op if all files are already present locally.
-    """
+    """Download any missing template files from S3 before processing begins."""
     missing = [(local, key) for local, key in TEMPLATE_FILES if not local.exists()]
     if not missing:
         return
@@ -116,15 +118,20 @@ def extract_pdf_text(pdf_path: Path) -> str:
     return "\n".join(pages).strip()
 
 
-def extract_docx_text(docx_path: Path) -> str:
-    doc = Document(str(docx_path))
-    paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                if cell.text.strip():
-                    paragraphs.append(cell.text.strip())
-    return "\n".join(paragraphs)
+def load_context_folder(folder: Path) -> str:
+    """Load and concatenate all supported files from the context folder.
+
+    Returns empty string if folder is absent or empty — no error raised.
+    """
+    if not folder.exists() or not folder.is_dir():
+        return ""
+    texts: list[str] = []
+    for f in sorted(folder.iterdir()):
+        if f.suffix.lower() == ".pdf":
+            texts.append(extract_pdf_text(f))
+        elif f.suffix.lower() in (".txt", ".md"):
+            texts.append(f.read_text(encoding="utf-8"))
+    return "\n\n".join(texts)
 
 
 # ─────────────────────────────────────────────
@@ -164,42 +171,26 @@ def call_openrouter(system: str, user_message: str, api_key: str) -> str:
 # Geração do .docx  (pandoc + python-docx para estilos)
 # ─────────────────────────────────────────────
 
-def _replace_header_image(doc: Document, letterhead_path: Path) -> bool:
-    """Replace the picture in the default header using python-docx's picture API.
-
-    Clears all runs from the paragraph that contains a drawing, then re-inserts
-    the new image using add_picture() so that Word receives properly formed Drawing ML
-    with correct dimensions and image relationship.
-    """
+def _add_header_image(doc: Document, letterhead_path: Path) -> None:
+    """Add letterhead image to the document header, creating it from scratch."""
     header = doc.sections[0].header
-    for para in header.paragraphs:
-        # Look for any <w:drawing> descendant in this paragraph's XML
-        if not para._p.findall(f".//{qn('w:drawing')}"):
-            continue
-        # Remove every run (the drawing lives inside a <w:r>)
-        for run in list(para.runs):
-            para._p.remove(run._r)
-        # Insert new picture via python-docx API — handles DPI, extent, and rels correctly
-        run = para.add_run()
-        run.add_picture(str(letterhead_path), width=Cm(LETTERHEAD_WIDTH_CM))
-        log.info("letterhead substituído via add_picture", path=str(letterhead_path))
-        return True
-    return False
+    for p in list(header.paragraphs):
+        p.clear()
+    para = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
+    run = para.add_run()
+    run.add_picture(str(letterhead_path), width=Cm(LETTERHEAD_WIDTH_CM))
+    log.info("letterhead adicionado ao header", path=str(letterhead_path))
 
 
 def _prepare_reference_doc(
-    template_path: Path,
     output_path: Path,
     letterhead_path: Path | None = None,
 ) -> None:
-    """Configure Word named styles in the template and optionally replace the header image.
+    """Create a blank Word reference document with hardcoded styles for pandoc.
 
-    pandoc maps Markdown elements to named Word styles.  This function sets those styles
-    to Arial black so headings don't render in the Word default blue.  It also adds
-    pandoc-specific body-text styles (First Paragraph, Body Text, Compact) if they are
-    absent from the template, so pandoc inherits our formatting rather than its own defaults.
+    All styles are defined programmatically — no legacy .docx template needed.
     """
-    doc = Document(str(template_path))
+    doc = Document()
 
     BLACK = RGBColor(0, 0, 0)
     style_config = [
@@ -207,13 +198,11 @@ def _prepare_reference_doc(
         ("Heading 1",         13,  True,  WD_ALIGN_PARAGRAPH.CENTER,    16,     3),
         ("Heading 2",         11,  True,  WD_ALIGN_PARAGRAPH.LEFT,      14,     7),
         ("Heading 3",         11,  True,  WD_ALIGN_PARAGRAPH.LEFT,      12,     7),
-        # pandoc body-text styles — add them if absent so our formatting wins
         ("Normal",            11,  False, WD_ALIGN_PARAGRAPH.JUSTIFY,    5,     5),
         ("First Paragraph",   11,  False, WD_ALIGN_PARAGRAPH.JUSTIFY,    5,     5),
         ("Body Text",         11,  False, WD_ALIGN_PARAGRAPH.JUSTIFY,    5,     5),
         ("Compact",           11,  False, WD_ALIGN_PARAGRAPH.JUSTIFY,    2,     2),
         ("List Paragraph",    11,  False, WD_ALIGN_PARAGRAPH.JUSTIFY,    4,     4),
-        # Signature style — used for the vertical signature blocks
         ("Signature",         11,  False, WD_ALIGN_PARAGRAPH.CENTER,    16,     4),
     ]
 
@@ -230,11 +219,7 @@ def _prepare_reference_doc(
         s.paragraph_format.space_after = Pt(after_pt)
 
     if letterhead_path is not None and letterhead_path.exists():
-        if not _replace_header_image(doc, letterhead_path):
-            log.warning(
-                "nenhuma imagem encontrada no cabeçalho do template",
-                letterhead=str(letterhead_path),
-            )
+        _add_header_image(doc, letterhead_path)
 
     doc.save(str(output_path))
 
@@ -246,18 +231,7 @@ _SIGNATURE_RE = re.compile(
 
 
 def _preprocess_markdown(content: str) -> str:
-    """Convert ``--- assinatura: Nome, Cargo ---`` markers to pandoc custom-style div blocks.
-
-    Each signature becomes a centered block using the 'Signature' Word style:
-
-        ::: {custom-style="Signature"}
-        _________________________
-
-        **Nome**
-
-        Cargo
-        :::
-    """
+    """Convert ``--- assinatura: Nome, Cargo ---`` markers to pandoc custom-style div blocks."""
     lines = content.splitlines()
     out: list[str] = []
     for line in lines:
@@ -281,12 +255,11 @@ def _preprocess_markdown(content: str) -> str:
 
 
 def clone_template_with_content(
-    template_path: Path,
     markdown_content: str,
     output_path: Path,
     letterhead_path: Path | None = None,
 ) -> None:
-    """Generate .docx from Markdown using pandoc with a style-configured reference document."""
+    """Generate .docx from Markdown using pandoc with a blank style-configured reference document."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     processed = _preprocess_markdown(markdown_content)
@@ -295,7 +268,7 @@ def clone_template_with_content(
         tmp = Path(tmpdir)
 
         ref_path = tmp / "reference.docx"
-        _prepare_reference_doc(template_path, ref_path, letterhead_path)
+        _prepare_reference_doc(ref_path, letterhead_path)
 
         md_path = tmp / "content.md"
         md_path.write_text(processed, encoding="utf-8")
@@ -411,26 +384,31 @@ def _parse_args() -> argparse.Namespace:
             "Exemplos:\n"
             "  # Geração completa (chama a API)\n"
             "  uv run generate-docs.py --transcript output/audio.txt \\\n"
-            "    --template-ata input/ata.docx --template-resumo input/resumo.docx \\\n"
             "    --description 'assembleia-maio'\n\n"
+            "  # Com pasta de contexto (pauta, ordens do dia)\n"
+            "  uv run generate-docs.py --transcript output/audio.txt \\\n"
+            "    --agenda input/context/ --description 'assembleia-maio'\n\n"
             "  # Re-renderizar DOCX sem chamar a API (usa cache do último run)\n"
             "  uv run generate-docs.py --transcript output/audio.txt \\\n"
-            "    --template-ata input/ata.docx --template-resumo input/resumo.docx \\\n"
             "    --description 'assembleia-maio' --use-cached\n\n"
-            "Timbrado: coloque input/timbre.png para substituição automática do logo no cabeçalho."
+            "Timbrado: coloque images/timbre.png para substituição automática do logo no cabeçalho."
         ),
     )
     parser.add_argument("--transcript", required=True, type=Path, help="Arquivo .txt com a transcrição")
-    parser.add_argument("--agenda", required=False, type=Path, default=None, help="Arquivo PDF com a ordem do dia (opcional)")
-    parser.add_argument("--template-ata", required=True, type=Path, help="Template .docx de ata")
-    parser.add_argument("--template-resumo", required=True, type=Path, help="Template .docx de resumo")
+    parser.add_argument(
+        "--agenda",
+        required=False,
+        type=Path,
+        default=Path("input/context"),
+        help="Pasta com arquivos de contexto da reunião (PDF, .txt, .md). Padrão: input/context/",
+    )
     parser.add_argument("--description", required=True, help="Descrição para nomear os arquivos de saída")
     parser.add_argument(
         "--letterhead",
         required=False,
         type=Path,
         default=None,
-        help="Imagem PNG/JPG do timbrado (padrão: input/timbre.png se existir)",
+        help=f"Imagem PNG/JPG do timbrado (padrão: {LETTERHEAD_DEFAULT} se existir)",
     )
     parser.add_argument(
         "--use-cached",
@@ -478,23 +456,13 @@ def main() -> None:
     # Ensure canonical templates are present locally (downloads from S3 if missing)
     ensure_templates()
 
-    for path, label in [
-        (args.transcript, "transcrição"),
-        (args.template_ata, "template ata"),
-        (args.template_resumo, "template resumo"),
-    ]:
-        if not path.exists():
-            print(f"Erro: arquivo de {label} não encontrado: {path}", file=sys.stderr)
-            sys.exit(1)
-    if args.agenda is not None and not args.agenda.exists():
-        print(f"Erro: arquivo de agenda PDF não encontrado: {args.agenda}", file=sys.stderr)
+    if not args.transcript.exists():
+        print(f"Erro: arquivo de transcrição não encontrado: {args.transcript}", file=sys.stderr)
         sys.exit(1)
 
     letterhead_path: Path | None = args.letterhead
     if letterhead_path is None:
-        candidate = Path("input/timbre.png")
-        if candidate.exists():
-            letterhead_path = candidate
+        letterhead_path = LETTERHEAD_DEFAULT if LETTERHEAD_DEFAULT.exists() else None
 
     today = date.today()
     ata_filename = make_filename(args.description, today, "ata", "docx")
@@ -514,8 +482,8 @@ def main() -> None:
     print(f"  Geração de Documentos  {mode_label}")
     print("════════════════════════════════════════════")
     print(f"  Transcrição : {args.transcript}")
-    print(f"  Agenda      : {args.agenda or '(não fornecida)'}")
-    print(f"  Timbrado    : {letterhead_path or '(não fornecido)'}")
+    print(f"  Contexto    : {args.agenda}")
+    print(f"  Timbrado    : {letterhead_path or '(não encontrado)'}")
     print(f"  Modelo      : {MODEL}")
     print(f"  Ata saída   : {ata_path}")
     print(f"  Resumo saída: {resumo_path}")
@@ -538,9 +506,9 @@ def main() -> None:
         print(f"  ✓ Ata: {len(ata_content.split()):,} palavras · Resumo: {len(resumo_content.split()):,} palavras")
 
         print("▶ [2/2] Renderizando .docx...")
-        clone_template_with_content(args.template_ata, ata_content, ata_path, letterhead_path)
+        clone_template_with_content(ata_content, ata_path, letterhead_path)
         print(f"  ✓ {ata_path}")
-        clone_template_with_content(args.template_resumo, resumo_content, resumo_path, letterhead_path)
+        clone_template_with_content(resumo_content, resumo_path, letterhead_path)
         print(f"  ✓ {resumo_path}")
 
     else:
@@ -553,19 +521,18 @@ def main() -> None:
         size_kb = args.transcript.stat().st_size / 1024
         print(f"  ✓ {size_kb:.0f} KB · {len(transcript.split()):,} palavras ({_fmt_elapsed(time.time() - t0)})")
 
-        if args.agenda is not None:
-            print("▶ [2/5] Extraindo texto da agenda PDF...")
-            t0 = time.time()
-            agenda_text = extract_pdf_text(args.agenda)
-            print(f"  ✓ {len(agenda_text)} caracteres extraídos ({_fmt_elapsed(time.time() - t0)})")
-        else:
-            print("▶ [2/5] Agenda PDF não fornecida — prosseguindo sem pauta")
-            agenda_text = ""
-
-        print("▶ [3/5] Lendo templates de referência...")
+        print("▶ [2/5] Carregando contexto da reunião...")
         t0 = time.time()
-        template_ata_text = extract_docx_text(args.template_ata)
-        template_resumo_text = extract_docx_text(args.template_resumo)
+        agenda_text = load_context_folder(args.agenda)
+        if agenda_text:
+            print(f"  ✓ {len(agenda_text)} caracteres carregados de {args.agenda} ({_fmt_elapsed(time.time() - t0)})")
+        else:
+            print(f"  — pasta {args.agenda} vazia ou ausente — prosseguindo sem contexto adicional")
+
+        print("▶ [3/5] Lendo exemplos de referência...")
+        t0 = time.time()
+        template_ata_text = ATA_EXEMPLO_PATH.read_text(encoding="utf-8")
+        template_resumo_text = RESUMO_EXEMPLO_PATH.read_text(encoding="utf-8")
         print(f"  ✓ Ata: {len(template_ata_text)} chars · Resumo: {len(template_resumo_text)} chars ({_fmt_elapsed(time.time() - t0)})")
 
         print("▶ [4/5] Gerando ata via OpenRouter...")
@@ -579,7 +546,7 @@ def main() -> None:
         print(f"  ✓ Cache salvo: {ata_md_path}")
 
         print("  Renderizando ata.docx...")
-        clone_template_with_content(args.template_ata, ata_content, ata_path, letterhead_path)
+        clone_template_with_content(ata_content, ata_path, letterhead_path)
         print(f"  ✓ {ata_path}")
 
         print("▶ [5/5] Gerando resumo via OpenRouter...")
@@ -593,7 +560,7 @@ def main() -> None:
         print(f"  ✓ Cache salvo: {resumo_md_path}")
 
         print("  Renderizando resumo.docx...")
-        clone_template_with_content(args.template_resumo, resumo_content, resumo_path, letterhead_path)
+        clone_template_with_content(resumo_content, resumo_path, letterhead_path)
         print(f"  ✓ {resumo_path}")
 
     total = _fmt_elapsed(time.time() - total_start)
@@ -602,7 +569,7 @@ def main() -> None:
     print(f"  Ata    : {ata_path.resolve()}")
     print(f"  Resumo : {resumo_path.resolve()}")
     if not args.use_cached:
-        print(f"  (para re-renderizar sem API: adicione --use-cached)")
+        print("  (para re-renderizar sem API: adicione --use-cached)")
     print("════════════════════════════════════════════")
 
 

@@ -7,7 +7,7 @@ TBD - created by archiving change pipeline-upload-e-geracao-documentos. Update P
 O sistema SHALL realizar o upload do arquivo de áudio para o S3 utilizando multipart upload via boto3, com progress bar exibida no terminal e suporte a arquivos de qualquer tamanho.
 
 #### Scenario: Upload de arquivo grande com progress bar
-- **WHEN** o usuário executa `transcribe-aws.sh` com um arquivo de áudio
+- **WHEN** o usuário executa `transcribe.sh` com um arquivo de áudio
 - **THEN** o sistema SHALL exibir uma progress bar com bytes enviados, porcentagem e velocidade de upload (MB/s)
 
 #### Scenario: Upload com falha parcial e retry automático
@@ -19,7 +19,7 @@ O sistema SHALL realizar o upload do arquivo de áudio para o S3 utilizando mult
 - **THEN** o arquivo SHALL ser enviado para `s3://<bucket>/input/20260514-assembleia-abril.<ext>`
 
 ### Requirement: Módulo de upload reutilizável
-O sistema SHALL encapsular o multipart upload em um módulo Python (`upload_s3.py`) chamável tanto pelo `transcribe-aws.sh` quanto por outros scripts futuros.
+O sistema SHALL encapsular o multipart upload em um módulo Python (`upload_s3.py`) chamável tanto pelo `transcribe.sh` quanto por outros scripts futuros.
 
 #### Scenario: Chamada do módulo via CLI
 - **WHEN** `upload_s3.py` é chamado com `--file <path> --bucket <bucket> --key <key>`

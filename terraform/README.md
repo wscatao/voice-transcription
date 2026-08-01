@@ -16,7 +16,7 @@ terraform/
     ├── outputs.tf
     └── terraform.tfvars.example
 
-transcribe-aws.sh       # Script que orquestra o ciclo completo
+transcribe.sh       # Script que orquestra o ciclo completo
 ```
 
 ## Pré-requisitos
@@ -50,23 +50,23 @@ instance_profile_name = "voice-transcription-instance-profile"
 
 ### 2. Configure o script de orquestração
 
-Edite `transcribe-aws.sh` e defina `BUCKET_NAME` com o valor acima.
+Edite `transcribe.sh` e defina `BUCKET_NAME` com o valor acima.
 
 ## Uso
 
 ### Modo simples (script tudo-em-um)
 
 ```bash
-chmod +x transcribe-aws.sh
+chmod +x transcribe.sh
 
 # Transcrição com configurações padrão (pt, large-v3, spot)
-./transcribe-aws.sh input/reuniao.mp3
+./transcribe.sh input/reuniao.mp3
 
 # Com opções
-./transcribe-aws.sh input/audio.mp4 --language en --model medium
+./transcribe.sh input/audio.mp4 --language en --model medium
 
 # Sem spot instance (mais caro, mas sem risco de interrupção)
-./transcribe-aws.sh input/audio.mp3 --no-spot
+./transcribe.sh input/audio.mp3 --no-spot
 ```
 
 O script vai:
