@@ -47,11 +47,14 @@ echo "=== [$(date)] Instalando dependências ==="
 uv venv .venv --python 3.11
 UV_PROJECT_ENVIRONMENT="$WORK_DIR/.venv" uv sync
 
-# Garantir que CTranslate2 encontre as libs CUDA (AMI usa CUDA 13, CTranslate2 busca .so.12)
-CUDA_LIB="/usr/local/cuda-13.0/targets/x86_64-linux/lib"
-export LD_LIBRARY_PATH="$CUDA_LIB:$${LD_LIBRARY_PATH:-}"
-if [[ ! -f "$CUDA_LIB/libcublas.so.12" ]]; then
-  ln -sf "$CUDA_LIB/libcublas.so.13" "$CUDA_LIB/libcublas.so.12"
+# Garantir que CTranslate2 encontre as libs CUDA (AMI usa CUDA 13.x, CTranslate2 busca .so.12)
+CUDA_LIB=$(dirname $(find /usr/local/cuda*/targets/x86_64-linux/lib/libcublas.so.13* 2>/dev/null | head -n 1))
+if [[ -n "$CUDA_LIB" ]]; then
+  export LD_LIBRARY_PATH="$CUDA_LIB:$${LD_LIBRARY_PATH:-}"
+  CUBLAS_SO13=$(find "$CUDA_LIB" -name "libcublas.so.13*" 2>/dev/null | head -n 1)
+  if [[ -n "$CUBLAS_SO13" && ! -f "$CUDA_LIB/libcublas.so.12" ]]; then
+    ln -sf "$CUBLAS_SO13" "$CUDA_LIB/libcublas.so.12"
+  fi
 fi
 
 # Duração do áudio (para cálculo de progresso)
